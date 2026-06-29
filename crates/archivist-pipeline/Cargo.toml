@@ -1,0 +1,22 @@
+[package]
+name = "archivist-pipeline"
+version.workspace = true
+edition.workspace = true
+
+[dev-dependencies]
+async-trait = { workspace = true }
+chrono      = { workspace = true }
+uuid        = { workspace = true }
+tokio       = { workspace = true }
+
+[dependencies]
+archivist-core    = { workspace = true }
+archivist-storage = { workspace = true }
+archivist-sources = { workspace = true }
+archivist-llm     = { workspace = true }
+archivist-rag     = { workspace = true }
+tokio             = { workspace = true }
+serde             = { workspace = true }
+serde_json        = { workspace = true }
+reqwest           = { workspace = true }
+uuid              = { workspace = true }

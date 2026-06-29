@@ -1,0 +1,14 @@
+[package]
+name = "archivist-rag"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+archivist-core    = { workspace = true }
+archivist-storage = { workspace = true }
+tokio             = { workspace = true }
+serde             = { workspace = true }
+serde_json        = { workspace = true }
+reqwest           = { workspace = true }
+pdf-extract       = "0.7"
+async-trait       = { workspace = true }
