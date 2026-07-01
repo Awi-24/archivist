@@ -1,56 +1,86 @@
-import { Link, Outlet, useParams } from "react-router-dom";
-import { Settings } from "lucide-react";
+import { useParams } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
-import { Button } from "@/components/ui/button";
-import { Sidebar } from "@/components/Sidebar";
+import { useEffect, useState } from "react";
+import { PanelRight } from "lucide-react";
+import { PaperPanel } from "@/components/layout/PaperPanel";
+import { PageHeader } from "@/components/layout/PageHeader";
+import { RightSidePanel } from "@/components/layout/RightSidePanel";
 import { ChatThread } from "@/components/ChatThread";
 import { ChatInput } from "@/components/ChatInput";
+import { Button } from "@/components/ui/button";
+import { refreshProjectSessions } from "@/lib/sessions";
+import { useIsNarrow } from "@/hooks/useBreakpoint";
+import { useLayoutStore } from "@/stores/layoutStore";
+import { useProjectStore } from "@/stores/projectStore";
 import { useSessionStore, type ReviewSession } from "@/stores/sessionStore";
 import { useChatStore } from "@/stores/chatStore";
-import { useEffect, useState } from "react";
-import type { Message } from "@/types/messages";
+import { usePipelineLogStore } from "@/stores/pipelineLogStore";
+import { useT } from "@/i18n";
+import type { RawMessage } from "@/lib/messages";
 
 export function ChatLayout() {
+  const { t } = useT();
   const { id } = useParams<{ id: string }>();
+  const isNarrow = useIsNarrow();
+  const projectPanelOpen = useLayoutStore((s) => s.projectPanelOpen);
+  const toggleProjectPanel = useLayoutStore((s) => s.toggleProjectPanel);
   const setActiveId = useSessionStore((s) => s.setActiveId);
   const sessions = useSessionStore((s) => s.sessions);
+  const currentProjectDir = useProjectStore((s) => s.currentProjectDir);
+  const setCurrentProjectDir = useProjectStore((s) => s.setCurrentProjectDir);
   const setMessages = useChatStore((s) => s.setMessages);
+  const clearLogs = usePipelineLogStore((s) => s.clear);
   const [sessionName, setSessionName] = useState<string>("");
 
   useEffect(() => {
     if (!id) return;
     setActiveId(id);
-    invoke<Message[]>("cmd_list_messages", { reviewId: id })
-      .then(setMessages)
+    setSessionName("");
+    clearLogs();
+    const activeStream = useChatStore.getState().streaming;
+    if (!activeStream || activeStream.review_id !== id) {
+      useChatStore.setState({ streaming: null });
+    }
+    invoke<RawMessage[]>("cmd_list_messages", { reviewId: id })
+      .then((raw) => setMessages(raw))
       .catch(console.error);
-    // Try to get session name
     invoke<ReviewSession | null>("get_session", { id })
-      .then((s) => { if (s) setSessionName(s.name); })
+      .then(async (s) => {
+        if (!s) return;
+        setSessionName(s.name);
+        await setCurrentProjectDir(s.project_dir);
+        await refreshProjectSessions(s.project_dir);
+      })
       .catch(console.error);
-  }, [id, setActiveId, setMessages]);
+  }, [id, setActiveId, setMessages, setCurrentProjectDir, clearLogs]);
 
-  // Also look up from already-loaded sessions list
   const name = sessionName || sessions.find((s) => s.id === id)?.name || id?.slice(0, 8);
+  const showPanel = projectPanelOpen && !isNarrow && id && currentProjectDir;
 
   return (
-    <div className="flex h-screen">
-      <Sidebar />
-      <main className="flex flex-1 flex-col overflow-hidden">
-        <header className="flex shrink-0 items-center justify-between border-b px-4 py-2">
-          <h2 className="truncate text-sm font-medium" title={name}>
-            {name}
-          </h2>
-          <Link to="/settings" className="shrink-0">
-            <Button variant="ghost" size="sm">
-              <Settings className="h-4 w-4" />
-              Configurações
+    <div className="flex min-h-0 min-w-0 flex-1 gap-1 p-1 sm:gap-2 sm:p-2">
+      <PaperPanel className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-md">
+        <PageHeader
+          title={name ?? ""}
+          meta={id ? `// review_id = ${id.slice(0, 8)}…` : undefined}
+          showBack={false}
+          compact
+          actions={
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={toggleProjectPanel}
+              title={t("panel.toggle")}
+            >
+              <PanelRight className="h-4 w-4" />
             </Button>
-          </Link>
-        </header>
+          }
+        />
         <ChatThread />
         <ChatInput />
-        <Outlet />
-      </main>
+      </PaperPanel>
+      {showPanel && <RightSidePanel reviewId={id} projectDir={currentProjectDir} />}
     </div>
   );
 }

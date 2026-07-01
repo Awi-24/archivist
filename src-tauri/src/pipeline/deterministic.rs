@@ -1,6 +1,7 @@
 use tauri::ipc::Channel;
 
 use crate::agent::AgentEvent;
+use crate::pipeline::log::PipelineLogger;
 use crate::state::AppState;
 use crate::storage::queries;
 
@@ -19,6 +20,23 @@ pub async fn run(
     channel: Option<&Channel<AgentEvent>>,
     tool_call_id: &str,
 ) -> anyhow::Result<(usize, usize)> {
+    let review = queries::get_review(&state.db, review_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("review not found"))?;
+    let logger = PipelineLogger::open(
+        std::path::Path::new(&review.project_dir),
+        review_id,
+        "filter_deterministic",
+    )?;
+    logger.info(
+        channel,
+        &format!(
+            "min_year={:?} max_year={:?} require_abstract={}",
+            rules.min_year, rules.max_year, rules.require_abstract
+        ),
+        None,
+    );
+
     let papers =
         queries::get_papers_by_state(&state.db, review_id, Some("identified")).await?;
     let total = papers.len();
@@ -112,6 +130,8 @@ pub async fn run(
         tool_call_id,
     )
     .await?;
+
+    logger.completed(channel, &format!("{passed} passed, {excluded} excluded"));
 
     Ok((passed, excluded))
 }

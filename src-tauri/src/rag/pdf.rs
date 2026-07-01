@@ -179,19 +179,26 @@ pub fn looks_like_html(bytes: &[u8]) -> bool {
         || h.to_ascii_lowercase().contains("<!doctype html")
 }
 
-/// Optional Sci-Hub fallback (last resort after legal OA paths).
-pub struct ScihubFallback<'a> {
-    pub mirrors: &'a [String],
-    pub search_query: Option<&'a str>,
+pub fn manual_download_hints(doi: Option<&str>, oa_url: Option<&str>) -> String {
+    let mut hints: Vec<String> = Vec::new();
+    if let Some(d) = doi.filter(|s| !s.is_empty()) {
+        let bare = crate::sources::normalize_doi(d);
+        hints.push(format!("Publisher landing page: https://doi.org/{bare}"));
+    }
+    if let Some(u) = oa_url.filter(|s| !s.is_empty()) {
+        hints.push(format!("OA link from search metadata: {u}"));
+    }
+    hints.push("Check Unpaywall (unpaywall.org), Google Scholar, or your university library proxy".into());
+    hints.push("Request a copy from the corresponding author (ResearchGate / email)".into());
+    hints.join(" · ")
 }
 
-/// Fetch PDF bytes, trying each candidate URL and HTML-derived alternates.
+/// Fetch PDF bytes from official/legal sources only (OA URL, arXiv, Unpaywall, publisher landing pages).
 pub async fn fetch_pdf_with_fallbacks(
     client: &reqwest::Client,
     candidates: &[String],
     doi: Option<&str>,
     unpaywall_email: &str,
-    scihub: Option<ScihubFallback<'_>>,
 ) -> Result<(Vec<u8>, String)> {
     let mut tried: HashSet<String> = HashSet::new();
     let mut queue: VecDeque<String> = candidates.iter().cloned().collect();
@@ -255,7 +262,9 @@ pub async fn fetch_pdf_with_fallbacks(
                     &bytes[..bytes.len().min(8)]
                 ));
             }
-            Err(e) => last_err = Some(e),
+            Err(e) => {
+                last_err = Some(e);
+            }
         }
     }
 
@@ -281,20 +290,6 @@ pub async fn fetch_pdf_with_fallbacks(
                     }
                 }
             }
-        }
-    }
-
-    // Sci-Hub fallback (opt-in): DOI first, then title/keyword query
-    if let Some(sh) = scihub {
-        if let Ok((bytes, url)) = crate::sources::scihub::fetch_pdf(
-            client,
-            sh.mirrors,
-            effective_doi,
-            sh.search_query,
-        )
-        .await
-        {
-            return Ok((bytes, url));
         }
     }
 

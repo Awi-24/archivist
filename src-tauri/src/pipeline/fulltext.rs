@@ -6,6 +6,7 @@ use crate::rag::{
     embed::EmbedClient,
     retrieval::{self, RetrievalConfig},
 };
+use crate::pipeline::log::PipelineLogger;
 use crate::state::AppState;
 use crate::storage::queries;
 
@@ -23,15 +24,24 @@ pub async fn run(
     tool_call_id: &str,
 ) -> anyhow::Result<(usize, usize, usize)> {
     let model_id = provider.model_id().to_string();
-    let research_q = queries::get_review(&state.db, review_id)
+    let review = queries::get_review(&state.db, review_id)
         .await?
-        .and_then(|r| r.research_q)
+        .ok_or_else(|| anyhow::anyhow!("review not found"))?;
+    let research_q = review
+        .research_q
+        .clone()
         .unwrap_or_else(|| "not specified".to_string());
+    let logger = PipelineLogger::open(
+        std::path::Path::new(&review.project_dir),
+        review_id,
+        "screen_fulltext",
+    )?;
 
     let papers = queries::get_papers_by_state(&state.db, review_id, Some("abstract_passed")).await?;
     let search_queries = retrieval::screening_queries(&research_q, inclusion_criteria);
 
     let total = papers.len();
+    logger.info(channel, &format!("fulltext screening {total} papers"), None);
     let mut passed = 0usize;
     let mut excluded = 0usize;
     let mut no_pdf = 0usize;
@@ -135,5 +145,9 @@ Respond with ONLY JSON: {{\"decision\":\"include\"|\"exclude\",\"reason\":\"<one
     )
     .await?;
 
+    logger.completed(
+        channel,
+        &format!("{passed} included, {excluded} excluded, {no_pdf} no PDF"),
+    );
     Ok((passed, excluded, no_pdf))
 }

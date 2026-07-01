@@ -37,6 +37,9 @@ export type ContentBlock =
   | {
       type: "prisma_funnel";
       identified: number;
+      awaiting_filter?: number;
+      after_det_filter?: number;
+      excluded?: number;
       title_screened: number;
       abstract_screened: number;
       full_text_reviewed: number;
@@ -52,7 +55,13 @@ export type ContentBlock =
       decision?: "include" | "exclude" | "maybe";
       exclusion_reason?: string;
     }
-  | { type: "paper_batch"; papers: PaperSummary[]; total: number; label?: string }
+  | {
+      type: "paper_batch";
+      papers: PaperSummary[];
+      total: number;
+      new_count?: number;
+      label?: string;
+    }
   | {
       type: "checkpoint";
       checkpoint_id: string;

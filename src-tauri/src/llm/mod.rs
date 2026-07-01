@@ -4,6 +4,7 @@ use futures::Stream;
 use serde::{Deserialize, Serialize};
 
 pub mod anthropic;
+pub mod models;
 pub mod ollama;
 pub mod openai;
 pub mod registry;

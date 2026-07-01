@@ -1,8 +1,11 @@
+use std::collections::HashSet;
+
 use serde::Deserialize;
 use tauri::ipc::Channel;
 
 use crate::agent::AgentEvent;
 use crate::llm::LlmProvider;
+use crate::pipeline::log::PipelineLogger;
 use crate::state::AppState;
 use crate::storage::{models::Paper, queries};
 
@@ -25,9 +28,19 @@ pub async fn run(
         return Ok((0, 0));
     }
 
-    let research_q = queries::get_review(&state.db, review_id)
+    let review = queries::get_review(&state.db, review_id)
         .await?
-        .and_then(|r| r.research_q)
+        .ok_or_else(|| anyhow::anyhow!("review not found"))?;
+    let logger = PipelineLogger::open(
+        std::path::Path::new(&review.project_dir),
+        review_id,
+        "screen_titles",
+    )?;
+    logger.info(channel, &format!("screening {total} papers"), None);
+
+    let research_q = review
+        .research_q
+        .clone()
         .unwrap_or_else(|| "not specified".to_string());
 
     let model_id = provider.model_id().to_string();
@@ -44,8 +57,17 @@ pub async fn run(
         );
 
         let decisions = screen_batch(provider, &research_q, inclusion_criteria, chunk).await?;
+        let valid_ids: HashSet<&str> = chunk.iter().map(|p| p.id.as_str()).collect();
 
         for dec in decisions {
+            if !valid_ids.contains(dec.paper_id.as_str()) {
+                logger.warn(
+                    channel,
+                    &format!("ignored invalid paper id from LLM: {}", dec.paper_id),
+                    Some(&dec.paper_id),
+                );
+                continue;
+            }
             let new_state = if dec.decision == Decision::Include {
                 "title_passed"
             } else {
@@ -93,6 +115,7 @@ pub async fn run(
     )
     .await?;
 
+    logger.completed(channel, &format!("{passed} passed, {excluded} excluded"));
     Ok((passed, excluded))
 }
 

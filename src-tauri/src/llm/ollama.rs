@@ -15,7 +15,11 @@ pub struct OllamaProvider {
 
 impl OllamaProvider {
     pub fn new(model: String, base_url: String) -> Self {
-        Self { model, base_url, client: reqwest::Client::new() }
+        Self {
+            model,
+            base_url,
+            client: reqwest::Client::new(),
+        }
     }
 }
 
@@ -42,49 +46,63 @@ struct OllamaFunction {
     arguments: serde_json::Value,
 }
 
-fn to_ollama_messages(messages: Vec<ChatMessage>) -> Vec<serde_json::Value> {
-    messages
-        .into_iter()
-        .map(|m| {
-            let role = match m.role {
-                Role::System => "system",
-                Role::User => "user",
-                Role::Assistant => "assistant",
-                Role::Tool => "tool",
-            };
-            match m.content {
-                MessageContent::Text(t) => json!({"role": role, "content": t}),
-                MessageContent::Parts(parts) => {
-                    let content: String = parts
-                        .iter()
-                        .filter_map(|p| {
-                            if let ContentPart::Text { text } = p {
-                                Some(text.as_str())
-                            } else {
-                                None
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("");
-                    let tool_calls: Vec<serde_json::Value> = parts
-                        .iter()
-                        .filter_map(|p| {
-                            if let ContentPart::ToolUse { name, input, .. } = p {
-                                Some(json!({"function": {"name": name, "arguments": input}}))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    if tool_calls.is_empty() {
-                        json!({"role": role, "content": content})
-                    } else {
-                        json!({"role": role, "content": content, "tool_calls": tool_calls})
+/// Flatten ChatMessages into Ollama `/api/chat` message array.
+/// Tool results must be separate `role: "tool"` messages (not dropped).
+pub(crate) fn to_ollama_messages(messages: Vec<ChatMessage>) -> Vec<serde_json::Value> {
+    let mut result = Vec::new();
+    for m in messages {
+        let role = match m.role {
+            Role::System => "system",
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::Tool => "tool",
+        };
+        match m.content {
+            MessageContent::Text(t) => result.push(json!({"role": role, "content": t})),
+            MessageContent::Parts(parts) => {
+                let mut tool_calls = Vec::new();
+                let mut tool_results = Vec::new();
+                let mut texts = Vec::new();
+
+                for part in parts {
+                    match part {
+                        ContentPart::Text { text } => texts.push(text),
+                        ContentPart::ToolUse { id, name, input } => {
+                            tool_calls.push(json!({
+                                "id": id,
+                                "type": "function",
+                                "function": {"name": name, "arguments": input}
+                            }));
+                        }
+                        ContentPart::ToolResult { tool_use_id, content } => {
+                            tool_results.push(json!({
+                                "role": "tool",
+                                "content": content,
+                                "tool_call_id": tool_use_id,
+                            }));
+                        }
                     }
                 }
+
+                if !tool_calls.is_empty() {
+                    let content = if texts.is_empty() {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::Value::String(texts.join(""))
+                    };
+                    result.push(json!({
+                        "role": role,
+                        "content": content,
+                        "tool_calls": tool_calls
+                    }));
+                } else if !texts.is_empty() {
+                    result.push(json!({"role": role, "content": texts.join("")}));
+                }
+                result.extend(tool_results);
             }
-        })
-        .collect()
+        }
+    }
+    result
 }
 
 #[async_trait::async_trait]
@@ -166,5 +184,41 @@ impl LlmProvider for OllamaProvider {
 
     fn model_id(&self) -> &str {
         &self.model
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_results_are_not_dropped() {
+        let messages = vec![
+            ChatMessage {
+                role: Role::Assistant,
+                content: MessageContent::Parts(vec![
+                    ContentPart::ToolUse {
+                        id: "tc-1".into(),
+                        name: "ask_user".into(),
+                        input: json!({"question": "Next?", "choices": ["A", "B"]}),
+                    },
+                ]),
+            },
+            ChatMessage {
+                role: Role::User,
+                content: MessageContent::Parts(vec![ContentPart::ToolResult {
+                    tool_use_id: "tc-1".into(),
+                    content: "Run a new search".into(),
+                }]),
+            },
+        ];
+
+        let out = to_ollama_messages(messages);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["role"], "assistant");
+        assert!(out[0]["tool_calls"].is_array());
+        assert_eq!(out[1]["role"], "tool");
+        assert_eq!(out[1]["content"], "Run a new search");
+        assert_eq!(out[1]["tool_call_id"], "tc-1");
     }
 }

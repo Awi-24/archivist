@@ -5,7 +5,7 @@ mod pipeline;
 pub mod pipeline_harness;
 mod project;
 mod rag;
-mod sources;
+pub mod sources;
 mod state;
 mod storage;
 
@@ -38,9 +38,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             health_check,
+            commands::normalize_project_path,
+            commands::create_project,
             commands::ensure_project_scaffold,
+            commands::clear_project,
             commands::create_session,
             commands::list_sessions,
+            commands::delete_session,
+            commands::rename_session,
             commands::get_session,
             commands::cmd_list_messages,
             commands::list_papers,
@@ -53,8 +58,17 @@ pub fn run() {
             commands::cmd_list_providers,
             commands::cmd_set_provider,
             commands::cmd_test_provider,
+            commands::cmd_list_models,
             commands::cmd_get_literature_api_status,
             commands::cmd_set_literature_api_keys,
+            commands::list_pipeline_logs,
+            commands::read_pipeline_log,
+            commands::list_project_files,
+            commands::open_project_file,
+            commands::list_pair_review,
+            commands::count_pair_review_pending,
+            commands::set_human_screening_decision,
+            commands::open_pair_review_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

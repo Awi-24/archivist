@@ -1,12 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
+import { normalizeMessages, type RawMessage } from "@/lib/messages";
 import type { ContentBlock, Message, StreamingMessage, UiBlock } from "@/types/messages";
 import type { AgentEvent } from "@/types/events";
+import { usePipelineLogStore } from "@/stores/pipelineLogStore";
+import { funnelFromPrismaBlock, MONITOR_REFRESH_TOOLS, useProjectPanelStore } from "@/stores/projectPanelStore";
+import { usePairReviewStore } from "@/stores/pairReviewStore";
 
 type ChatState = {
   messages: Message[];
   streaming: StreamingMessage | null;
-  setMessages: (messages: Message[]) => void;
+  setMessages: (messages: Message[] | RawMessage[]) => void;
+  appendUserMessage: (review_id: string, text: string) => void;
   initStreaming: (review_id: string) => void;
   reloadMessages: (review_id: string) => Promise<void>;
   resolveChoice: (message_id: string, prompt_id: string, answer: string) => void;
@@ -17,7 +22,25 @@ export const useChatStore = create<ChatState>((set, get) => ({
   messages: [],
   streaming: null,
 
-  setMessages: (messages) => set({ messages }),
+  setMessages: (messages) =>
+    set({
+      messages: messages.length > 0 && typeof (messages[0] as RawMessage).blocks === "string"
+        ? normalizeMessages(messages as RawMessage[])
+        : (messages as Message[]),
+    }),
+
+  appendUserMessage: (review_id, text) => {
+    const messages = get().messages;
+    const userMsg: Message = {
+      id: crypto.randomUUID(),
+      review_id,
+      role: "user",
+      turn_index: messages.length,
+      blocks: [{ type: "text", text }],
+      created_at: new Date().toISOString(),
+    };
+    set({ messages: [...messages, userMsg] });
+  },
 
   initStreaming: (review_id) => {
     set({
@@ -53,8 +76,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   reloadMessages: async (review_id) => {
     try {
-      const messages = await invoke<Message[]>("cmd_list_messages", { reviewId: review_id });
-      set({ messages, streaming: null });
+      const raw = await invoke<RawMessage[]>("cmd_list_messages", { reviewId: review_id });
+      set({ messages: normalizeMessages(raw), streaming: null });
     } catch (e) {
       console.error("reloadMessages failed", e);
       set({ streaming: null });
@@ -78,6 +101,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
 
       case "tool_call_started": {
+        if (event.tool_name === "ask_user") break;
         const streaming = get().streaming;
         if (!streaming) return;
         const newBlock: ContentBlock = {
@@ -107,11 +131,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case "tool_call_completed": {
         const streaming = get().streaming;
         if (!streaming) return;
+
+        const ui = event.ui_block as ContentBlock | undefined;
+        if (ui?.type === "multi_choice") {
+          const blocks = streaming.blocks.map((b) =>
+            b.type === "multi_choice" && b.prompt_id === ui.prompt_id
+              ? { ...b, selected: ui.selected ?? event.summary }
+              : b,
+          );
+          set({ streaming: { ...streaming, blocks } });
+          break;
+        }
+
+        const isError =
+          event.summary.startsWith("Error:") || event.summary.includes("blocked:");
+        const toolBlock = streaming.blocks.find(
+          (b) => b.type === "tool_call" && b.tool_call_id === event.tool_call_id,
+        );
+        const toolName = toolBlock?.type === "tool_call" ? toolBlock.tool_name : undefined;
         const blocks = streaming.blocks.map((b) =>
           b.type === "tool_call" && b.tool_call_id === event.tool_call_id
             ? {
                 ...b,
-                status: "completed" as const,
+                status: (isError ? "error" : "completed") as "error" | "completed",
                 summary: event.summary,
                 ui_block: event.ui_block as UiBlock | undefined,
                 progress_label: undefined,
@@ -119,12 +161,53 @@ export const useChatStore = create<ChatState>((set, get) => ({
             : b,
         );
         set({ streaming: { ...streaming, blocks } });
+
+        if (ui?.type === "prisma_funnel") {
+          useProjectPanelStore.getState().setFunnel(funnelFromPrismaBlock(ui));
+          void useProjectPanelStore.getState().refreshPapers();
+        } else if (ui?.type === "paper_batch") {
+          void useProjectPanelStore.getState().refreshAll();
+        }
+
+        if (toolName && MONITOR_REFRESH_TOOLS.has(toolName)) {
+          void useProjectPanelStore.getState().refreshAll();
+        }
+        if (toolName?.startsWith("screen_")) {
+          void usePairReviewStore.getState().refreshPendingCount();
+          void usePairReviewStore.getState().load();
+        }
+        break;
+      }
+
+      case "pipeline_log": {
+        usePipelineLogStore.getState().append({
+          phase: event.phase,
+          level: event.level,
+          message: event.message,
+          paper_id: event.paper_id,
+        });
+        useProjectPanelStore.getState().scheduleRefreshFiles();
+        if (event.phase === "fetch_pdfs" || event.phase.endsWith("_screen")) {
+          void useProjectPanelStore.getState().refreshPapers();
+        }
         break;
       }
 
       case "turn_completed": {
         const streaming = get().streaming;
-        if (streaming) set({ streaming: { ...streaming, turn_id: event.turn_id } });
+        if (!streaming) return;
+        const assistantMsg: Message = {
+          id: event.turn_id,
+          review_id: streaming.review_id,
+          role: "assistant",
+          turn_index: streaming.turn_index >= 0 ? streaming.turn_index : get().messages.length,
+          blocks: event.blocks.length > 0 ? event.blocks : streaming.blocks,
+          created_at: new Date().toISOString(),
+        };
+        const withoutDup = get().messages.filter((m) => m.id !== event.turn_id);
+        set({ messages: [...withoutDup, assistantMsg], streaming: null });
+        void useProjectPanelStore.getState().refreshAll();
+        void usePairReviewStore.getState().refreshPendingCount();
         break;
       }
 

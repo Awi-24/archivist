@@ -13,11 +13,23 @@ pub mod openalex;
 pub mod pubmed;
 pub mod scholar_web;
 pub mod scrape;
-pub mod scihub;
+pub mod search;
 pub mod semantic_scholar;
 pub mod web;
 
 // ── Shared record type ────────────────────────────────────────────────────────
+
+/// Strip common DOI URL prefixes for dedup and lookups.
+pub fn normalize_doi(doi: &str) -> String {
+    doi.trim()
+        .strip_prefix("https://doi.org/")
+        .or_else(|| doi.strip_prefix("http://doi.org/"))
+        .or_else(|| doi.strip_prefix("https://dx.doi.org/"))
+        .or_else(|| doi.strip_prefix("http://dx.doi.org/"))
+        .or_else(|| doi.strip_prefix("doi:"))
+        .unwrap_or(doi.trim())
+        .to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaperRecord {
@@ -57,28 +69,46 @@ pub trait PaperSource: Send + Sync {
     fn name(&self) -> &str;
 }
 
-// ── Cross-source deduplication by DOI ────────────────────────────────────────
+// ── Cross-source deduplication ─────────────────────────────────────────────────
+
+/// Normalize title for fuzzy duplicate matching (strips punctuation, collapses whitespace).
+pub fn normalize_title_key(title: &str) -> String {
+    title
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 pub fn dedupe(records: Vec<PaperRecord>) -> Vec<PaperRecord> {
     let mut by_doi: HashMap<String, PaperRecord> = HashMap::new();
-    let mut no_doi: Vec<PaperRecord> = Vec::new();
+    let mut by_title: HashMap<String, PaperRecord> = HashMap::new();
 
     for rec in records {
-        match rec.doi.as_deref() {
-            Some(doi) if !doi.is_empty() => {
-                let key = doi.to_lowercase();
-                // Prefer record with more metadata
-                let entry = by_doi.entry(key).or_insert_with(|| rec.clone());
-                if score(&rec) > score(entry) {
-                    *entry = rec;
-                }
+        if let Some(doi) = rec.doi.as_deref().filter(|s| !s.is_empty()) {
+            let key = normalize_doi(doi).to_lowercase();
+            let entry = by_doi.entry(key).or_insert_with(|| rec.clone());
+            if score(&rec) > score(entry) {
+                *entry = rec;
             }
-            _ => no_doi.push(rec),
+        } else {
+            let key = normalize_title_key(&rec.title);
+            if key.len() < 8 {
+                by_title.insert(format!("__raw_{}", by_title.len()), rec);
+                continue;
+            }
+            let entry = by_title.entry(key).or_insert_with(|| rec.clone());
+            if score(&rec) > score(entry) {
+                *entry = rec;
+            }
         }
     }
 
     let mut result: Vec<PaperRecord> = by_doi.into_values().collect();
-    result.extend(no_doi);
+    result.extend(by_title.into_values());
     result
 }
 
@@ -128,4 +158,38 @@ pub(crate) fn strip_tags(s: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+#[cfg(test)]
+mod dedupe_tests {
+    use super::*;
+
+    #[test]
+    fn dedupes_by_normalized_title_without_doi() {
+        let a = PaperRecord {
+            source: "openalex".into(),
+            source_id: "1".into(),
+            title: "Agentic AI Long-Term Memory".into(),
+            authors: vec![],
+            year: Some(2024),
+            abstract_text: Some("abstract".into()),
+            doi: None,
+            citations: None,
+            oa_url: None,
+        };
+        let b = PaperRecord {
+            source: "crossref".into(),
+            source_id: "2".into(),
+            title: "Agentic AI Long Term Memory".into(),
+            authors: vec![],
+            year: Some(2024),
+            abstract_text: None,
+            doi: None,
+            citations: None,
+            oa_url: None,
+        };
+        let out = dedupe(vec![a, b]);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].abstract_text.is_some());
+    }
 }

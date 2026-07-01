@@ -1,3 +1,4 @@
+mod guard;
 mod prompt;
 mod ui_blocks;
 
@@ -88,6 +89,13 @@ pub enum AgentEvent {
     TurnCompleted {
         turn_id: String,
         blocks: Vec<ContentBlock>,
+    },
+    PipelineLog {
+        phase: String,
+        level: String,
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        paper_id: Option<String>,
     },
     Error {
         message: String,
@@ -186,24 +194,29 @@ pub fn builtin_tools() -> Vec<Tool> {
         },
         Tool {
             name: "search_papers".into(),
-            description: "Search academic databases for papers. Stores results and returns count.".into(),
+            description: "Search academic databases and web for papers. Accepts one query or multiple query variants; results are deduplicated by DOI/title and merged into the review.".into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Search query string"},
+                    "query": {"type": "string", "description": "Single search query (use queries[] for multiple variants)"},
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Multiple query variants (broad + technical + SOTA). Preferred over repeated tool calls."
+                    },
                     "sources": {
                         "type": "array",
                         "items": {"type": "string", "enum": ["openalex","pubmed","semantic_scholar","crossref","ieee","brave","duckduckgo","scholar_web","web"]},
-                        "description": "Databases to search. Defaults to all configured sources."
+                        "description": "Databases to search. Defaults to all configured sources including web."
                     },
-                    "max_per_source": {"type": "integer", "description": "Max results per source (default 200, max 2000 with API keys and pagination)"}
+                    "max_per_source": {"type": "integer", "description": "Max results per source per query (default 200, max 2000)"}
                 },
-                "required": ["query"]
+                "required": []
             }),
         },
         Tool {
             name: "fetch_pdfs".into(),
-            description: "Download PDFs for 'abstract_passed' papers that have an open-access URL. Extracts text, builds parent/child chunks, and stores embeddings for RAG.".into(),
+            description: "Download PDFs for abstract_passed papers from official OA sources (oa_url, arXiv, Unpaywall, publisher pages). Papers without a downloadable PDF are skipped with manual-download guidance.".into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -286,10 +299,22 @@ async fn execute_tool(
                 Some(&protocol),
             )
             .await?;
-            Ok((
-                "Research plan saved (question + protocol/criteria).".into(),
-                None,
-            ))
+            let review = queries::get_review(&state.db, review_id)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("review not found"))?;
+            let protocol_path = crate::project::export::write_protocol_version(
+                std::path::Path::new(&review.project_dir),
+                &review,
+                &research_question,
+                &protocol,
+            )
+            .ok();
+            queries::sync_project_context(&state.db, &review.project_dir).await.ok();
+            let msg = match protocol_path {
+                Some(p) => format!("Research plan saved (question + protocol/criteria). Version written to {p}"),
+                None => "Research plan saved (question + protocol/criteria).".into(),
+            };
+            Ok((msg, None))
         }
 
         "ask_user" => {
@@ -299,7 +324,7 @@ async fn execute_tool(
                 .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
                 .unwrap_or_default();
 
-            let prompt_id = uuid::Uuid::new_v4().to_string();
+            let prompt_id = tool_id.to_string();
             let (tx, rx) = tokio::sync::oneshot::channel();
             state.ask_user.register(prompt_id.clone(), tx);
 
@@ -318,7 +343,14 @@ async fn execute_tool(
                 .map_err(|_| anyhow::anyhow!("ask_user timed out after 10 minutes"))?
                 .map_err(|_| anyhow::anyhow!("ask_user channel dropped"))?;
 
-            Ok((answer, None))
+            let ui = serde_json::json!({
+                "type": "multi_choice",
+                "prompt_id": prompt_id,
+                "question": question,
+                "choices": choices,
+                "selected": answer,
+            });
+            Ok((answer, Some(ui)))
         }
 
         "save_checkpoint" => {
@@ -339,6 +371,15 @@ async fn execute_tool(
                 "{}",
             )
             .await?;
+            if let Some(review) = queries::get_review(&state.db, review_id).await? {
+                crate::project::export::export_checkpoint_file(
+                    std::path::Path::new(&review.project_dir),
+                    review_id,
+                    &cp,
+                )
+                .ok();
+                queries::sync_project_context(&state.db, &review.project_dir).await.ok();
+            }
             let ui = serde_json::json!({
                 "type": "checkpoint",
                 "checkpoint_id": cp.id,
@@ -351,17 +392,8 @@ async fn execute_tool(
 
         "get_stats" => {
             let papers = queries::get_papers_by_state(&state.db, review_id, None).await?;
-            let counts = serde_json::json!({
-                "total": papers.len(),
-                "identified": papers.iter().filter(|p| p.screening_state == "identified").count(),
-                "det_passed": papers.iter().filter(|p| p.screening_state == "det_passed").count(),
-                "title_passed": papers.iter().filter(|p| p.screening_state == "title_passed").count(),
-                "abstract_passed": papers.iter().filter(|p| p.screening_state == "abstract_passed").count(),
-                "included": papers.iter().filter(|p| p.screening_state == "included").count(),
-                "excluded": papers.iter().filter(|p| p.screening_state == "excluded").count(),
-            });
-            let ui = ui_blocks::prisma_funnel_block(&papers);
-            Ok((counts.to_string(), Some(ui)))
+            let summary = ui_blocks::prisma_stats_summary(&papers);
+            Ok((summary, None))
         }
 
         "generate_report" => {
@@ -439,10 +471,27 @@ async fn execute_tool(
         }
 
         "search_papers" => {
-            let query = input["query"].as_str().unwrap_or("").to_string();
-            if query.is_empty() {
-                anyhow::bail!("search_papers requires a non-empty query");
+            let mut queries: Vec<String> = Vec::new();
+            if let Some(arr) = input["queries"].as_array() {
+                for v in arr {
+                    if let Some(s) = v.as_str() {
+                        let t = s.trim();
+                        if !t.is_empty() && !queries.iter().any(|q| q == t) {
+                            queries.push(t.to_string());
+                        }
+                    }
+                }
             }
+            if let Some(q) = input["query"].as_str() {
+                let t = q.trim();
+                if !t.is_empty() && !queries.iter().any(|x| x == t) {
+                    queries.push(t.to_string());
+                }
+            }
+            if queries.is_empty() {
+                anyhow::bail!("search_papers requires query or queries[]");
+            }
+
             let max_per_source =
                 input["max_per_source"].as_u64().unwrap_or(200) as usize;
             let max_per_source = max_per_source.min(2000);
@@ -464,52 +513,45 @@ async fn execute_tool(
                     all_sources
                 };
 
-            let mut all_records: Vec<sources::PaperRecord> = Vec::new();
-            let mut errors: Vec<String> = Vec::new();
-
-            for src in &active {
-                let _ = channel.send(AgentEvent::ToolProgress {
-                    tool_call_id: tool_id.to_string(),
-                    progress_label: format!("Searching {}…", src.name()),
-                });
-                match src.search(&query, max_per_source).await {
-                    Ok(records) => {
-                        let _ = channel.send(AgentEvent::ToolProgress {
-                            tool_call_id: tool_id.to_string(),
-                            progress_label: format!(
-                                "{}: {} results",
-                                src.name(),
-                                records.len()
-                            ),
-                        });
-                        all_records.extend(records);
-                    }
-                    Err(e) => errors.push(format!("{}: {e}", src.name())),
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            }
-
-            let deduped = sources::dedupe(all_records);
-            let total = deduped.len();
+            let active_refs: Vec<&dyn sources::PaperSource> =
+                active.iter().map(|s| s.as_ref()).collect();
 
             let _ = channel.send(AgentEvent::ToolProgress {
                 tool_call_id: tool_id.to_string(),
-                progress_label: format!("Saving {total} papers to database…"),
+                progress_label: format!(
+                    "Searching {} sources with {} queries…",
+                    active_refs.len(),
+                    queries.len()
+                ),
             });
 
-            for rec in &deduped {
-                let np = rec.to_new_paper(review_id);
-                if let Err(e) = queries::upsert_paper(&state.db, &np).await {
-                    errors.push(format!("upsert error: {e}"));
-                }
+            let outcome = sources::search::search_and_save(
+                &state.db,
+                review_id,
+                &queries,
+                &active_refs,
+                max_per_source,
+            )
+            .await?;
+
+            let mut summary = format!(
+                "Fetched {} unique records; {} new, {} merged into existing. Total in review: {}.",
+                outcome.fetched_unique,
+                outcome.new_records,
+                outcome.merged_records,
+                outcome.total_in_review,
+            );
+            if !outcome.errors.is_empty() {
+                summary.push_str(&format!(" Warnings: {}", outcome.errors.join("; ")));
             }
 
-            let mut summary = format!("Found and saved {total} unique papers.");
-            if !errors.is_empty() {
-                summary.push_str(&format!(" Warnings: {}", errors.join("; ")));
-            }
             let saved = queries::get_papers_by_state(&state.db, review_id, None).await?;
-            let ui = ui_blocks::paper_batch_block(&saved, "Resultados da busca");
+            let ui = ui_blocks::paper_batch_block(
+                &saved,
+                "Resultados da busca",
+                outcome.new_records,
+                outcome.total_in_review,
+            );
             Ok((summary, Some(ui)))
         }
 
@@ -670,6 +712,26 @@ fn db_to_lm_messages(db_msgs: &[crate::storage::models::Message]) -> Vec<ChatMes
                                 content: summary.as_deref().unwrap_or("").to_string(),
                             });
                         }
+                        ContentBlock::MultiChoice {
+                            prompt_id,
+                            question,
+                            choices,
+                            selected,
+                        } => {
+                            let input = serde_json::json!({
+                                "question": question,
+                                "choices": choices,
+                            });
+                            asst_parts.push(ContentPart::ToolUse {
+                                id: prompt_id.clone(),
+                                name: "ask_user".into(),
+                                input,
+                            });
+                            result_parts.push(ContentPart::ToolResult {
+                                tool_use_id: prompt_id.clone(),
+                                content: selected.clone().unwrap_or_default(),
+                            });
+                        }
                         _ => {}
                     }
                 }
@@ -702,6 +764,31 @@ async fn next_turn_index(db: &DbPool, review_id: &str) -> anyhow::Result<i64> {
     Ok(msgs.iter().map(|m| m.turn_index).max().map(|n| n + 1).unwrap_or(0))
 }
 
+async fn build_sibling_context(
+    db: &DbPool,
+    review: &crate::storage::models::Review,
+) -> anyhow::Result<Vec<prompt::SiblingReview>> {
+    let all = queries::list_reviews_for_project(db, &review.project_dir).await?;
+    let mut siblings = Vec::new();
+    for s in all {
+        if s.id == review.id {
+            continue;
+        }
+        let papers = queries::get_papers_by_state(db, &s.id, None).await?;
+        let included = papers.iter().filter(|p| p.screening_state == "included").count();
+        siblings.push(prompt::SiblingReview {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            phase: s.phase.clone(),
+            research_q: s.research_q.clone(),
+            total_papers: papers.len(),
+            included,
+            is_parent: review.parent_review_id.as_deref() == Some(s.id.as_str()),
+        });
+    }
+    Ok(siblings)
+}
+
 // ── Main agent entry point ────────────────────────────────────────────────────
 
 pub async fn run_turn(
@@ -726,7 +813,9 @@ pub async fn run_turn(
         excluded: papers.iter().filter(|p| p.screening_state == "excluded").count(),
     };
     let api_status = sources::credentials::SourceCredentials::status(&state.db).await?;
-    let system_prompt = prompt::build_system_prompt(&review, &api_status, &stats);
+
+    let siblings = build_sibling_context(&state.db, &review).await?;
+    let system_prompt = prompt::build_system_prompt(&review, &api_status, &stats, &siblings);
 
     // Load history and build LLM message list
     let history = queries::list_messages(&state.db, review_id).await?;
@@ -749,7 +838,7 @@ pub async fn run_turn(
     // Save user message to DB
     let user_idx = next_turn_index(&state.db, review_id).await?;
     let user_blocks =
-        blocks_json(&[ContentBlock::Text { text: user_text }])?;
+        blocks_json(&[ContentBlock::Text { text: user_text.clone() }])?;
     queries::insert_message(&state.db, review_id, "user", user_idx, &user_blocks).await?;
 
     // Get provider
@@ -758,6 +847,7 @@ pub async fn run_turn(
 
     // Agentic loop
     let mut display_blocks: Vec<ContentBlock> = Vec::new();
+    let mut last_user_decision: Option<String> = guard::infer_decision_from_user_text(&user_text);
 
     loop {
         let mut stream = provider.stream_with_tools(lm_messages.clone(), tools.clone()).await?;
@@ -818,15 +908,49 @@ pub async fn run_turn(
             break;
         }
 
+        // Persist any assistant markdown that preceded tool calls in this iteration.
+        if !text_buf.is_empty() {
+            display_blocks.push(ContentBlock::Text {
+                text: text_buf.clone(),
+            });
+        }
+
+        // ask_user must run before other tools in the same batch
+        pending_tcs.sort_by_key(|tc| if tc.name == "ask_user" { 0 } else { 1 });
+
         // Execute tools and collect results
         let mut result_parts: Vec<ContentPart> = Vec::new();
+        let mut binding_messages: Vec<String> = Vec::new();
         for tc in &pending_tcs {
             let input: serde_json::Value =
                 serde_json::from_str(&tc.arguments).unwrap_or_default();
-            let (summary, ui_block) =
-                execute_tool(state, review_id, &tc.id, &tc.name, &input, channel)
-                    .await
-                    .unwrap_or_else(|e| (format!("Error: {e}"), None));
+
+            let (summary, ui_block, tool_status) =
+                if let Some(ref decision) = last_user_decision {
+                    if let Some(block_msg) = guard::tool_blocked_by_decision(&tc.name, decision) {
+                        (block_msg, None, ToolCallStatus::Error)
+                    } else {
+                        match execute_tool(state, review_id, &tc.id, &tc.name, &input, channel).await
+                        {
+                            Ok((s, u)) => (s, u, ToolCallStatus::Completed),
+                            Err(e) => (
+                                format!("Error: {e}"),
+                                None,
+                                ToolCallStatus::Error,
+                            ),
+                        }
+                    }
+                } else {
+                    match execute_tool(state, review_id, &tc.id, &tc.name, &input, channel).await {
+                        Ok((s, u)) => (s, u, ToolCallStatus::Completed),
+                        Err(e) => (format!("Error: {e}"), None, ToolCallStatus::Error),
+                    }
+                };
+
+            if tc.name == "ask_user" {
+                last_user_decision = Some(summary.clone());
+                binding_messages.push(guard::binding_user_message(&summary));
+            }
 
             let _ = channel.send(AgentEvent::ToolCallCompleted {
                 tool_call_id: tc.id.clone(),
@@ -834,15 +958,23 @@ pub async fn run_turn(
                 ui_block: ui_block.clone(),
             });
 
-            display_blocks.push(ContentBlock::ToolCall {
-                tool_call_id: tc.id.clone(),
-                tool_name: tc.name.clone(),
-                input: input.clone(),
-                status: ToolCallStatus::Completed,
-                progress_label: None,
-                summary: Some(summary.clone()),
-                ui_block: ui_block.clone(),
-            });
+            if tc.name == "ask_user" {
+                if let Some(ref ui) = ui_block {
+                    if let Ok(mc) = serde_json::from_value::<ContentBlock>(ui.clone()) {
+                        display_blocks.push(mc);
+                    }
+                }
+            } else {
+                display_blocks.push(ContentBlock::ToolCall {
+                    tool_call_id: tc.id.clone(),
+                    tool_name: tc.name.clone(),
+                    input: input.clone(),
+                    status: tool_status,
+                    progress_label: None,
+                    summary: Some(summary.clone()),
+                    ui_block: ui_block.clone(),
+                });
+            }
 
             result_parts.push(ContentPart::ToolResult {
                 tool_use_id: tc.id.clone(),
@@ -850,16 +982,19 @@ pub async fn run_turn(
             });
         }
 
-        // Add initial text (if any) before continuing
-        if !text_buf.is_empty() {
-            // Already announced via TextDelta; not a separate display block here
-            // since tool blocks follow immediately — skip to avoid double rendering
-        }
+        // text already saved to display_blocks before tool execution
+        text_buf.clear();
 
         lm_messages.push(ChatMessage {
             role: Role::User,
             content: MessageContent::Parts(result_parts),
         });
+        for msg in binding_messages {
+            lm_messages.push(ChatMessage {
+                role: Role::User,
+                content: MessageContent::Text(msg),
+            });
+        }
     }
 
     // Persist assistant message to DB

@@ -452,15 +452,12 @@ pub async fn run_pipeline_test(
 
 
     let review = queries::create_review(
-
         &pool,
-
         "pipeline-test",
-
         project_dir.to_str().unwrap_or("."),
-
+        None,
+        None,
     )
-
     .await?;
 
     let (research_question, inclusion_criteria) = if config.use_fixtures

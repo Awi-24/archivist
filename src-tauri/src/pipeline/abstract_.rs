@@ -3,6 +3,7 @@ use tauri::ipc::Channel;
 
 use crate::agent::AgentEvent;
 use crate::llm::LlmProvider;
+use crate::pipeline::log::PipelineLogger;
 use crate::state::AppState;
 use crate::storage::queries;
 
@@ -24,9 +25,19 @@ pub async fn run(
         return Ok((0, 0));
     }
 
-    let research_q = queries::get_review(&state.db, review_id)
+    let review = queries::get_review(&state.db, review_id)
         .await?
-        .and_then(|r| r.research_q)
+        .ok_or_else(|| anyhow::anyhow!("review not found"))?;
+    let logger = PipelineLogger::open(
+        std::path::Path::new(&review.project_dir),
+        review_id,
+        "screen_abstracts",
+    )?;
+    logger.info(channel, &format!("screening {total} papers"), None);
+
+    let research_q = review
+        .research_q
+        .clone()
         .unwrap_or_else(|| "not specified".to_string());
 
     let model_id = provider.model_id().to_string();
@@ -117,6 +128,7 @@ pub async fn run(
     )
     .await?;
 
+    logger.completed(channel, &format!("{passed} passed, {excluded} excluded"));
     Ok((passed, excluded))
 }
 

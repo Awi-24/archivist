@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Review {
     pub id: String,
     pub name: String,
@@ -8,6 +8,8 @@ pub struct Review {
     pub research_q: Option<String>,
     pub protocol: Option<String>,
     pub phase: String,
+    pub parent_review_id: Option<String>,
+    pub focus_note: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -22,7 +24,7 @@ pub struct Message {
     pub created_at: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Paper {
     pub id: String,
     pub review_id: String,

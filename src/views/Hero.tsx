@@ -1,44 +1,66 @@
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { ArrowLeft, FolderOpen, Plus, Archive } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ArrowLeft, FolderOpen, Plus } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { useSessionStore, type ReviewSession } from "@/stores/sessionStore";
+import { refreshProjectSessions } from "@/lib/sessions";
+import {
+  defaultChatNameForNewProject,
+  joinPath,
+  parentDirOf,
+  sanitizeFolderName,
+} from "@/lib/projectNames";
+import { useProjectStore } from "@/stores/projectStore";
+import type { ReviewSession } from "@/stores/sessionStore";
+import { useT } from "@/i18n";
+import logo from "@/assets/logo.png";
 
-type Mode = "home" | "open" | "create";
-
-function formatDate(iso: string) {
-  try {
-    return new Date(iso).toLocaleDateString("pt-BR", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-    });
-  } catch {
-    return "";
-  }
-}
+type Mode = "home" | "create";
 
 export function Hero() {
+  const { t } = useT();
   const navigate = useNavigate();
-  const sessions = useSessionStore((s) => s.sessions);
-  const setSessions = useSessionStore((s) => s.setSessions);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const currentProjectDir = useProjectStore((s) => s.currentProjectDir);
+  const openProjectFolder = useProjectStore((s) => s.openProjectFolder);
+  const setCurrentProjectDir = useProjectStore((s) => s.setCurrentProjectDir);
 
   const [mode, setMode] = useState<Mode>("home");
-  const [name, setName] = useState("");
-  const [projectDir, setProjectDir] = useState("");
+  const [projectName, setProjectName] = useState("");
+  const [parentPath, setParentPath] = useState("");
+  const [chatName, setChatName] = useState("");
+  const [chatNameEdited, setChatNameEdited] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
 
-  const pickFolder = async () => {
-    const selected = await open({ directory: true, multiple: false, title: "Selecionar pasta do projeto" });
+  useEffect(() => {
+    if (searchParams.get("new") === "1" && currentProjectDir) {
+      setMode("create");
+      setParentPath(parentDirOf(currentProjectDir));
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, currentProjectDir, setSearchParams]);
+
+  useEffect(() => {
+    if (!chatNameEdited && projectName.trim()) {
+      setChatName(defaultChatNameForNewProject(projectName));
+    }
+  }, [projectName, chatNameEdited]);
+
+  const pickParentFolder = async () => {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: t("hero.pickParentDialog"),
+    });
     if (selected && typeof selected === "string") {
       try {
-        await invoke("ensure_project_scaffold", { projectDir: selected });
-        setProjectDir(selected);
+        const normalized = await invoke<string>("normalize_project_path", { path: selected });
+        setParentPath(normalized);
         setError("");
       } catch (e) {
         setError(String(e));
@@ -46,21 +68,49 @@ export function Hero() {
     }
   };
 
+  const handleOpenProject = async () => {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: t("hero.pickProjectDialog"),
+    });
+    if (!selected || typeof selected !== "string") return;
+    try {
+      const normalized = await openProjectFolder(selected);
+      const sessions = await refreshProjectSessions(normalized);
+      if (sessions.length === 1) {
+        navigate(`/chat/${sessions[0].id}`);
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !projectDir.trim()) {
-      setError("Preencha o nome e a pasta do projeto.");
+    const parent = parentPath.trim();
+    const folder = projectName.trim();
+    if (!folder || !parent) {
+      setError(t("hero.fillFields"));
       return;
     }
     setCreating(true);
     setError("");
     try {
-      const review = await invoke<ReviewSession>("create_session", {
-        name: name.trim(),
-        projectDir: projectDir.trim(),
+      const projectPath = await invoke<string>("create_project", {
+        parentDir: parent,
+        projectName: folder,
       });
-      const updated = await invoke<ReviewSession[]>("list_sessions");
-      setSessions(updated);
+      await setCurrentProjectDir(projectPath);
+      const sessionLabel =
+        chatName.trim() || defaultChatNameForNewProject(sanitizeFolderName(folder));
+      const review = await invoke<ReviewSession>("create_session", {
+        name: sessionLabel,
+        projectDir: projectPath,
+        parentReviewId: null,
+        focusNote: null,
+      });
+      await refreshProjectSessions(projectPath);
       navigate(`/chat/${review.id}`);
     } catch (e) {
       setError(String(e));
@@ -69,100 +119,57 @@ export function Hero() {
     }
   };
 
-  const openSession = (id: string) => navigate(`/chat/${id}`);
+  const startCreate = () => {
+    setMode("create");
+    setProjectName("");
+    setParentPath("");
+    setChatName("");
+    setChatNameEdited(false);
+    setError("");
+  };
+
+  const safeFolder = sanitizeFolderName(projectName);
+  const previewPath =
+    parentPath.trim() && safeFolder ? joinPath(parentPath.trim(), safeFolder) : "";
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-8 p-8">
-      <div className="text-center">
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 overflow-auto p-[var(--spacing-page)] sm:gap-8">
+      <div className="view-transition w-full max-w-md text-center">
         <div className="mb-3 flex justify-center">
-          <Archive className="h-12 w-12 text-primary" />
+          <img
+            src={logo}
+            alt="Archivist"
+            className="h-16 w-16 object-contain rounded-md border border-border bg-paper p-1 shadow-[var(--shadow-brutal)] sm:h-20 sm:w-20"
+          />
         </div>
-        <h1 className="text-4xl font-bold tracking-tight">Archivist</h1>
-        <p className="mt-3 max-w-md text-muted-foreground">
-          Bem-vindo! Conduza revisões sistemáticas PRISMA com um agente de IA que pesquisa,
-          filtra e documenta a literatura por você.
-        </p>
+        <h1 className="font-serif text-2xl font-bold tracking-tight sm:text-4xl">Archivist</h1>
+        <p className="mx-auto mt-3 max-w-md font-mono text-xs text-muted-foreground sm:text-sm">{t("hero.subtitle")}</p>
       </div>
 
+      {error && mode === "home" && (
+        <p className="max-w-md text-center font-mono text-sm text-destructive">{error}</p>
+      )}
+
       {mode === "home" && (
-        <div className="flex w-full max-w-md flex-col gap-3 sm:flex-row">
+        <div className="view-transition flex w-full max-w-md flex-col gap-3 sm:flex-row">
           <Button
             size="lg"
             variant="outline"
             className="h-auto flex-1 flex-col gap-2 py-6"
-            onClick={() => setMode("open")}
+            onClick={handleOpenProject}
           >
             <FolderOpen className="h-6 w-6" />
-            <span>Abrir projeto</span>
+            <span>{t("hero.openProject")}</span>
           </Button>
-          <Button
-            size="lg"
-            className="h-auto flex-1 flex-col gap-2 py-6"
-            onClick={() => setMode("create")}
-          >
+          <Button size="lg" className="h-auto flex-1 flex-col gap-2 py-6" onClick={startCreate}>
             <Plus className="h-6 w-6" />
-            <span>Criar projeto</span>
+            <span>{t("hero.createProject")}</span>
           </Button>
         </div>
       )}
 
-      {mode === "open" && (
-        <Card className="w-full max-w-md">
-          <CardHeader>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="-ml-2 mb-1 w-fit gap-1 text-muted-foreground"
-              onClick={() => setMode("home")}
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Voltar
-            </Button>
-            <CardTitle className="flex items-center gap-2">
-              <FolderOpen className="h-5 w-5" />
-              Abrir projeto
-            </CardTitle>
-            <CardDescription>Escolha uma revisão já criada para continuar</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {sessions.length === 0 ? (
-              <div className="space-y-4 text-center">
-                <p className="text-sm text-muted-foreground">
-                  Nenhum projeto encontrado. Crie o primeiro para começar.
-                </p>
-                <Button className="w-full" onClick={() => setMode("create")}>
-                  <Plus className="h-4 w-4" />
-                  Criar projeto
-                </Button>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {sessions.map((s) => (
-                  <Button
-                    key={s.id}
-                    variant="outline"
-                    className="h-auto justify-start gap-3 px-4 py-3"
-                    onClick={() => openSession(s.id)}
-                  >
-                    <FolderOpen className="h-4 w-4 shrink-0" />
-                    <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-                      <span className="truncate font-medium">{s.name}</span>
-                      {s.updated_at && (
-                        <span className="text-xs text-muted-foreground">
-                          Atualizado em {formatDate(s.updated_at)}
-                        </span>
-                      )}
-                    </span>
-                  </Button>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
       {mode === "create" && (
-        <Card className="w-full max-w-md">
+        <Card className="view-transition w-full max-w-md">
           <CardHeader>
             <Button
               variant="ghost"
@@ -174,42 +181,61 @@ export function Hero() {
               }}
             >
               <ArrowLeft className="h-4 w-4" />
-              Voltar
+              {t("nav.back")}
             </Button>
             <CardTitle className="flex items-center gap-2">
               <Plus className="h-5 w-5" />
-              Criar projeto
+              {t("hero.createTitle")}
             </CardTitle>
-            <CardDescription>Configure uma nova revisão sistemática</CardDescription>
+            <CardDescription>{t("hero.createDesc")}</CardDescription>
           </CardHeader>
           <CardContent>
-            <form onSubmit={handleCreate} className="space-y-4">
-              <div>
-                <label className="mb-1 block text-sm font-medium">Nome da revisão</label>
+            <form onSubmit={handleCreate} className="stack-section">
+              <FormField label={t("hero.projectName")}>
                 <Input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="ex: Mindfulness e ansiedade 2020-2024"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                  placeholder={t("hero.projectNamePlaceholder")}
                   autoFocus
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-medium">Pasta do projeto</label>
+              </FormField>
+              <FormField label={t("hero.parentPath")} hint={t("hero.parentPathHint")}>
                 <div className="flex gap-2">
                   <Input
-                    value={projectDir}
-                    onChange={(e) => setProjectDir(e.target.value)}
-                    placeholder="C:\Users\you\reviews\mindfulness"
+                    value={parentPath}
+                    onChange={(e) => setParentPath(e.target.value)}
+                    placeholder={t("hero.parentPathPlaceholder")}
                     className="flex-1"
                   />
-                  <Button type="button" variant="outline" size="icon" onClick={pickFolder} title="Selecionar pasta">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={pickParentFolder}
+                    title={t("hero.pickParent")}
+                  >
                     <FolderOpen className="h-4 w-4" />
                   </Button>
                 </div>
-              </div>
-              {error && <p className="text-sm text-destructive">{error}</p>}
+              </FormField>
+              {previewPath && (
+                <p className="font-mono text-[10px] text-muted-foreground">
+                  {t("hero.projectPathPreview", { path: previewPath })}
+                </p>
+              )}
+              <FormField label={t("hero.chatName")} hint={t("hero.chatNameHint")}>
+                <Input
+                  value={chatName}
+                  onChange={(e) => {
+                    setChatNameEdited(true);
+                    setChatName(e.target.value);
+                  }}
+                  placeholder={t("hero.chatNamePlaceholder")}
+                />
+              </FormField>
+              {error && <p className="font-mono text-sm text-destructive">{error}</p>}
               <Button type="submit" className="w-full" disabled={creating}>
-                {creating ? "Criando…" : "Criar revisão"}
+                {creating ? t("hero.creating") : t("hero.createReview")}
               </Button>
             </form>
           </CardContent>

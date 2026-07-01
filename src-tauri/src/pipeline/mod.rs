@@ -26,6 +26,7 @@ pub fn send_progress(
 pub mod abstract_;
 pub mod deterministic;
 pub mod fulltext;
+pub mod log;
 pub mod pdf_fetch;
 pub mod report;
 pub mod title;

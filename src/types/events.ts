@@ -30,4 +30,11 @@ export type AgentEvent =
       turn_id: string;
       blocks: ContentBlock[];
     }
+  | {
+      type: "pipeline_log";
+      phase: string;
+      level: string;
+      message: string;
+      paper_id?: string;
+    }
   | { type: "error"; message: string };
