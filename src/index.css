@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: oklch(1 0 0);
+  --color-foreground: oklch(0.145 0 0);
+  --color-card: oklch(1 0 0);
+  --color-card-foreground: oklch(0.145 0 0);
+  --color-primary: oklch(0.205 0 0);
+  --color-primary-foreground: oklch(0.985 0 0);
+  --color-secondary: oklch(0.97 0 0);
+  --color-secondary-foreground: oklch(0.205 0 0);
+  --color-muted: oklch(0.97 0 0);
+  --color-muted-foreground: oklch(0.556 0 0);
+  --color-accent: oklch(0.97 0 0);
+  --color-accent-foreground: oklch(0.205 0 0);
+  --color-border: oklch(0.922 0 0);
+  --color-input: oklch(0.922 0 0);
+  --color-ring: oklch(0.708 0 0);
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    margin: 0;
+    min-height: 100vh;
+  }
+}
+
+@layer components {
+  .chat-markdown p {
+    @apply my-2;
+  }
+  .chat-markdown p:first-child {
+    @apply mt-0;
+  }
+  .chat-markdown p:last-child {
+    @apply mb-0;
+  }
+  .chat-markdown h1,
+  .chat-markdown h2,
+  .chat-markdown h3 {
+    @apply mt-4 mb-2 font-semibold;
+  }
+  .chat-markdown h1 {
+    @apply text-lg;
+  }
+  .chat-markdown h2 {
+    @apply text-base;
+  }
+  .chat-markdown h3 {
+    @apply text-sm;
+  }
+  .chat-markdown ul,
+  .chat-markdown ol {
+    @apply my-2 ml-5 list-outside;
+  }
+  .chat-markdown ul {
+    @apply list-disc;
+  }
+  .chat-markdown ol {
+    @apply list-decimal;
+  }
+  .chat-markdown li {
+    @apply my-0.5;
+  }
+  .chat-markdown blockquote {
+    @apply my-2 border-l-2 border-muted-foreground/30 pl-3 text-muted-foreground;
+  }
+  .chat-markdown table {
+    @apply my-2 w-full border-collapse text-xs;
+  }
+  .chat-markdown th,
+  .chat-markdown td {
+    @apply border border-border px-2 py-1;
+  }
+  .chat-markdown th {
+    @apply bg-muted font-medium;
+  }
+  .chat-markdown hr {
+    @apply my-4 border-border;
+  }
+  .chat-markdown strong {
+    @apply font-semibold;
+  }
+}

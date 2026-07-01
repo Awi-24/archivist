@@ -1,5 +1,11 @@
 /target
+dist
+node_modules
 *.db
 *.db-shm
 *.db-wal
 .env
+src-tauri/target
+/teste/
+/.claude
+/.cursor
