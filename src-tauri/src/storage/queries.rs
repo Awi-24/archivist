@@ -129,17 +129,6 @@ pub async fn delete_reviews_for_project(pool: &DbPool, project_dir: &str) -> any
     Ok(count)
 }
 
-#[allow(dead_code)]
-pub async fn update_review_phase(pool: &DbPool, id: &str, phase: &str) -> anyhow::Result<()> {
-    sqlx::query("UPDATE reviews SET phase = ?, updated_at = ? WHERE id = ?")
-        .bind(phase)
-        .bind(now())
-        .bind(id)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
 pub async fn update_review_fields(
     pool: &DbPool,
     id: &str,
@@ -550,12 +539,10 @@ pub async fn list_pair_review_items(
         let events = list_screening_events_for_paper(pool, &paper.id, phase).await?;
         let ai = events
             .iter()
-            .filter(|e| e.model.as_deref() != Some("human"))
-            .last();
+            .rfind(|e| e.model.as_deref() != Some("human"));
         let human = events
             .iter()
-            .filter(|e| e.model.as_deref() == Some("human"))
-            .last();
+            .rfind(|e| e.model.as_deref() == Some("human"));
         out.push(PairReviewItem {
             paper,
             ai_decision: ai.map(|e| e.decision.clone()),
@@ -675,7 +662,6 @@ pub async fn insert_checkpoint(
     Ok(row)
 }
 
-#[allow(dead_code)]
 pub async fn list_checkpoints(pool: &DbPool, review_id: &str) -> anyhow::Result<Vec<Checkpoint>> {
     let rows = sqlx::query_as::<_, Checkpoint>(
         "SELECT * FROM checkpoints WHERE review_id = ? ORDER BY created_at ASC",
@@ -710,14 +696,6 @@ pub async fn insert_screening_event(
     .execute(pool)
     .await?;
     Ok(())
-}
-
-pub async fn get_checkpoint(pool: &DbPool, id: &str) -> anyhow::Result<Option<Checkpoint>> {
-    let row = sqlx::query_as::<_, Checkpoint>("SELECT * FROM checkpoints WHERE id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
-    Ok(row)
 }
 
 // ── PDF chunks ────────────────────────────────────────────────────────────────
@@ -807,11 +785,6 @@ mod tests {
 
         let list = list_reviews(&pool).await.unwrap();
         assert_eq!(list.len(), 1);
-
-        update_review_phase(&pool, &r.id, "screening").await.unwrap();
-        let updated = get_review(&pool, &r.id).await.unwrap().unwrap();
-        assert_eq!(updated.phase, "screening");
-        assert!(updated.updated_at >= r.updated_at);
     }
 
     #[tokio::test]

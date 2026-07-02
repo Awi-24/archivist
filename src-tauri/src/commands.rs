@@ -180,63 +180,6 @@ pub async fn submit_ask_user_response(
 }
 
 #[tauri::command]
-pub async fn restore_checkpoint(
-    state: State<'_, AppState>,
-    checkpoint_id: String,
-) -> CmdResult<Checkpoint> {
-    queries::get_checkpoint(&state.db, &checkpoint_id)
-        .await
-        .map_err(err)?
-        .ok_or_else(|| "checkpoint not found".to_string())
-}
-
-/// Direct search command — usable from frontend without going through the agent loop.
-#[tauri::command]
-pub async fn cmd_search_papers(
-    state: State<'_, AppState>,
-    review_id: String,
-    query: String,
-    source_names: Option<Vec<String>>,
-    max_per_source: Option<usize>,
-) -> CmdResult<serde_json::Value> {
-    let max = max_per_source.unwrap_or(200).min(2000);
-    let creds = sources::credentials::SourceCredentials::load(&state.db)
-        .await
-        .map_err(err)?;
-
-    let all = sources::build_sources(&creds);
-
-    let active: Vec<Box<dyn sources::PaperSource>> = if let Some(filter) = &source_names {
-        all.into_iter()
-            .filter(|s| filter.contains(&s.name().to_string()))
-            .collect()
-    } else {
-        all
-    };
-
-    let active_refs: Vec<&dyn sources::PaperSource> = active.iter().map(|s| s.as_ref()).collect();
-
-    let queries_vec = vec![query];
-    let outcome = sources::search::search_and_save(
-        &state.db,
-        &review_id,
-        &queries_vec,
-        &active_refs,
-        max,
-    )
-    .await
-    .map_err(err)?;
-
-    Ok(serde_json::json!({
-        "fetched_unique": outcome.fetched_unique,
-        "new_records": outcome.new_records,
-        "merged_records": outcome.merged_records,
-        "total_in_review": outcome.total_in_review,
-        "errors": outcome.errors,
-    }))
-}
-
-#[tauri::command]
 pub async fn cmd_list_providers(state: State<'_, AppState>) -> CmdResult<Vec<ProviderInfo>> {
     ProviderRegistry::new(state.db.clone()).list().await.map_err(err)
 }
@@ -359,27 +302,6 @@ pub async fn rename_session(
         .await
         .ok();
     Ok(review)
-}
-
-#[tauri::command]
-pub async fn list_pipeline_logs(
-    state: State<'_, AppState>,
-    review_id: String,
-) -> CmdResult<Vec<String>> {
-    let review = queries::get_review(&state.db, &review_id)
-        .await
-        .map_err(err)?
-        .ok_or_else(|| "review not found".to_string())?;
-    crate::pipeline::log::list_log_files(Path::new(&review.project_dir), &review_id)
-        .map_err(err)
-}
-
-#[tauri::command]
-pub async fn read_pipeline_log(
-    path: String,
-    max_lines: Option<usize>,
-) -> CmdResult<Vec<crate::pipeline::log::LogLine>> {
-    crate::pipeline::log::tail_log_file(&path, max_lines.unwrap_or(100)).map_err(err)
 }
 
 #[tauri::command]

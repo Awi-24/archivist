@@ -58,7 +58,6 @@ pub struct Checkpoint {
 }
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
-#[allow(dead_code)]
 pub struct ScreeningEvent {
     pub id: String,
     pub paper_id: String,

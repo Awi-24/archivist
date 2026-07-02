@@ -110,33 +110,6 @@ impl PipelineLogger {
     }
 }
 
-/// List JSONL log files for a review (newest first).
-pub fn list_log_files(project_dir: &Path, review_id: &str) -> anyhow::Result<Vec<String>> {
-    let dir = project::logs_dir(project_dir).join(review_id);
-    if !dir.exists() {
-        return Ok(vec![]);
-    }
-    let mut files: Vec<_> = std::fs::read_dir(&dir)?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .map(|e| e.path().to_string_lossy().into_owned())
-        .collect();
-    files.sort_by(|a, b| b.cmp(a));
-    Ok(files)
-}
-
-/// Read last `max_lines` from a log file.
-pub fn tail_log_file(path: &str, max_lines: usize) -> anyhow::Result<Vec<LogLine>> {
-    let content = std::fs::read_to_string(path)?;
-    let lines: Vec<LogLine> = content
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
-    let start = lines.len().saturating_sub(max_lines);
-    Ok(lines[start..].to_vec())
-}
-
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProjectFileEntry {
     pub path: String,

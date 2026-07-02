@@ -154,28 +154,3 @@ pub async fn retrieve_context(
 
     Ok(context)
 }
-
-/// Legacy single-query top-k (returns child chunk texts). Prefer `retrieve_context`.
-#[allow(dead_code)]
-pub async fn top_k(
-    db: &DbPool,
-    paper_id: &str,
-    query_embedding: &[f32],
-    k: usize,
-) -> Result<Vec<String>> {
-    let chunks = queries::get_chunks_by_paper(db, paper_id).await?;
-
-    let mut scored: Vec<(f32, String)> = chunks
-        .iter()
-        .filter_map(|c| {
-            c.embedding.as_ref().map(|emb_bytes| {
-                let emb = decode(emb_bytes);
-                let score = cosine(query_embedding, &emb);
-                (score, parent_text_of(c).to_string())
-            })
-        })
-        .collect();
-
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(scored.into_iter().take(k).map(|(_, text)| text).collect())
-}

@@ -12,11 +12,6 @@ mod storage;
 use state::{AppState, AskUserRegistry};
 use tauri::Manager;
 
-#[tauri::command]
-fn health_check() -> String {
-    "ok".into()
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -37,7 +32,6 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            health_check,
             commands::normalize_project_path,
             commands::create_project,
             commands::ensure_project_scaffold,
@@ -51,18 +45,14 @@ pub fn run() {
             commands::list_papers,
             commands::cmd_get_setting,
             commands::cmd_set_setting,
-            commands::cmd_search_papers,
             commands::run_turn,
             commands::submit_ask_user_response,
-            commands::restore_checkpoint,
             commands::cmd_list_providers,
             commands::cmd_set_provider,
             commands::cmd_test_provider,
             commands::cmd_list_models,
             commands::cmd_get_literature_api_status,
             commands::cmd_set_literature_api_keys,
-            commands::list_pipeline_logs,
-            commands::read_pipeline_log,
             commands::list_project_files,
             commands::open_project_file,
             commands::list_pair_review,

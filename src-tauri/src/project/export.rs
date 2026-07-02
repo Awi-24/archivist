@@ -179,7 +179,11 @@ pub fn export_checkpoint_file(
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    let stamp = checkpoint.created_at.replace(':', "").replace('-', "");
+    let stamp: String = checkpoint
+        .created_at
+        .chars()
+        .filter(|c| *c != ':' && *c != '-')
+        .collect();
     let filename = format!("{review_id}_{safe_label}_{stamp}.json");
     let path = dir.join(&filename);
     std::fs::write(&path, serde_json::to_string_pretty(checkpoint)?)?;

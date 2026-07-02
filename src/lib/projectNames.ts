@@ -7,7 +7,7 @@ export function sanitizeFolderName(name: string): string {
   return out;
 }
 
-export function projectBasename(projectDir: string): string {
+function projectBasename(projectDir: string): string {
   const parts = projectDir.replace(/\\/g, "/").split("/").filter(Boolean);
   return parts[parts.length - 1] ?? "project";
 }

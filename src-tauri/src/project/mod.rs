@@ -18,12 +18,10 @@ pub fn archivist_root(project_dir: &Path) -> PathBuf {
     project_dir.join(ARCHIVIST_DIR)
 }
 
-#[allow(dead_code)]
 pub fn db_dir(project_dir: &Path) -> PathBuf {
     archivist_root(project_dir).join("db")
 }
 
-#[allow(dead_code)]
 pub fn logs_dir(project_dir: &Path) -> PathBuf {
     archivist_root(project_dir).join("logs")
 }
@@ -36,12 +34,10 @@ pub fn results_dir(project_dir: &Path) -> PathBuf {
     archivist_root(project_dir).join("results")
 }
 
-#[allow(dead_code)]
 pub fn protocols_dir(project_dir: &Path) -> PathBuf {
     archivist_root(project_dir).join("protocols")
 }
 
-#[allow(dead_code)]
 pub fn protocol_versions_dir(project_dir: &Path) -> PathBuf {
     archivist_root(project_dir).join("protocols").join("versions")
 }

@@ -50,12 +50,6 @@ fn pdf_url_priority(url: &str) -> u8 {
     }
 }
 
-/// Legacy single-URL resolver; prefer `pdf_candidate_urls` + `fetch_pdf_with_fallbacks`.
-#[allow(dead_code)]
-pub fn resolve_pdf_url(oa_url: Option<&str>, doi: Option<&str>) -> Option<String> {
-    pdf_candidate_urls(oa_url, doi).into_iter().next()
-}
-
 fn normalize_doi(doi: &str) -> String {
     doi.trim()
         .strip_prefix("https://doi.org/")
@@ -335,15 +329,6 @@ async fn unpaywall_pdf_url(
         .and_then(|v| v.as_str())
         .map(str::to_string);
     Ok(pdf)
-}
-
-#[allow(dead_code)]
-pub async fn fetch_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
-    let (bytes, _) = fetch_one(client, url).await?;
-    if !is_pdf_bytes(&bytes) {
-        anyhow::bail!("Response from {url} is not a PDF");
-    }
-    Ok(bytes)
 }
 
 pub fn extract_text(pdf_bytes: &[u8]) -> Result<String> {

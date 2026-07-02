@@ -21,7 +21,7 @@ function isMultiChoice(b: ContentBlock): b is Extract<ContentBlock, { type: "mul
 }
 
 /** Split assistant messages so ask_user prompts and user answers render as separate thread items. */
-export function expandMessage(
+function expandMessage(
   msg: Message | StreamingMessage,
   activePromptId: string | null,
 ): ThreadItem[] {

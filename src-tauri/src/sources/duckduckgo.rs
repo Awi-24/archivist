@@ -7,6 +7,12 @@ pub struct DuckDuckGoSource {
     client: reqwest::Client,
 }
 
+impl Default for DuckDuckGoSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DuckDuckGoSource {
     pub fn new() -> Self {
         Self {
