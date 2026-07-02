@@ -11,3 +11,6 @@ src-tauri/target
 /.cursor
 AGENTS.md
 CLAUDE.md
+docs/linkedin-post-1-launch.png
+docs/linkedin-post-2-problem.png
+/docs
